@@ -166,18 +166,21 @@ JNIEXPORT jdouble JNICALL Java_com_powsybl_math_matrix_SparseLUDecomposition_upd
         powsybl::jni::DoubleArray ax(env, j_ax);
 
         LUContext& context = MANAGER->findContext(id);
-        int ok = 0;
+        // a refactorization is only attempted if a rgrowth threshold is given, and it might fail (for instance
+        // because of a zero pivot with the previous pivot order) even if the matrix could be factorized from scratch
+        bool refactored = false;
         if (rgrowthThreshold > 0) {
-            ok = klu_refactor(ap.get(), ai.get(), ax.get(), context.symbolic, context.numeric, &context.common);
-            if (ok != 0) {
-                ok = klu_rgrowth(ap.get(), ai.get(), ax.get(), context.symbolic, context.numeric, &context.common);
-                if (ok == 0) {
-                    throw std::runtime_error("klu_rgrowth error " + context.error());
-                }
+            int ok = klu_refactor(ap.get(), ai.get(), ax.get(), context.symbolic, context.numeric, &context.common);
+            refactored = ok != 0;
+        }
+        if (refactored) {
+            int ok = klu_rgrowth(ap.get(), ai.get(), ax.get(), context.symbolic, context.numeric, &context.common);
+            if (ok == 0) {
+                throw std::runtime_error("klu_rgrowth error " + context.error());
             }
         }
-        // if klu_refactor failed or if rgrowth is too small we have to do a whole factorization
-        if (ok == 0 || rgrowthThreshold <= 0 || context.common.rgrowth < rgrowthThreshold) {
+        // if there is no valid refactorization or if rgrowth is too small we have to do a whole factorization
+        if (!refactored || context.common.rgrowth < rgrowthThreshold) {
             if (klu_free_numeric(&context.numeric, &context.common) == 0) {
                 throw std::runtime_error("klu_free_numeric error " + context.error());
             }
@@ -186,10 +189,8 @@ JNIEXPORT jdouble JNICALL Java_com_powsybl_math_matrix_SparseLUDecomposition_upd
                 throw std::runtime_error("klu_factor error " + context.error());
             }
         }
-        if (ok == 0) {
-            return 0.0; // returning rgrowth = 0 if klu_refactor failed
-        }
-        return context.common.rgrowth;
+        // rgrowth is only meaningful for a refactorization, 0 is returned otherwise
+        return refactored ? context.common.rgrowth : 0.0;
     } catch (const std::exception& e) {
         powsybl::jni::throwMatrixException(env, e.what());
     } catch (...) {
