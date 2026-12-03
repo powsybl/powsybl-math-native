@@ -10,6 +10,9 @@ import com.powsybl.math.matrix.SparseLUDecomposition;
 import com.powsybl.math.matrix.SparseMatrix;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.util.stream.IntStream;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -57,12 +60,60 @@ class MatrixTest {
             lu.solve(id, b, false);
             assertArrayEquals(new double[] {5, 3}, b, EPSILON);
 
-            // a successful refactorization returns a non zero rgrowth
+            // a successful refactorization whose factors did not grow is used without computing its rgrowth (see
+            // testUpdateComputesRgrowthOfGrownRefactorization for factors that grow)
             rgrowth = lu.update(id, ap, ai, ax, 1e-10);
-            assertTrue(rgrowth > 0.0);
+            assertEquals(0.0, rgrowth);
             b = new double[] {3, 5};
             lu.solve(id, b, false);
             assertArrayEquals(new double[] {5, 3}, b, EPSILON);
+        } finally {
+            lu.release(id);
+        }
+    }
+
+    /**
+     * Counterpart of the 0 returned above: when the factors of a refactorization do grow, update computes its
+     * reciprocal pivot growth (rgrowth), returns it and compares it to the threshold it is given. Real case: the
+     * Newton-Raphson Jacobian at convergence of the IEEE 14-bus network after the loss of bus 4 (ax3 of the resource of
+     * {@link RefactorizationAccuracyTest}), refactorized with the pivot order chosen for the first Jacobian (ax0), has a
+     * reused pivot that became small: multipliers up to 2.8e9 and an rgrowth of about 1.6e-9, although the matrix is
+     * well conditioned. The test does not rely on that value: the second threshold is derived from the rgrowth measured
+     * with the first one.
+     */
+    @Test
+    void testUpdateComputesRgrowthOfGrownRefactorization() throws IOException {
+        RefactorizationAccuracyTest.Jacobians jacobians = RefactorizationAccuracyTest.Jacobians.read();
+        int[] ap = jacobians.ap();
+        int[] ai = jacobians.ai();
+        double[] ax0 = jacobians.values().get(0);
+        double[] ax3 = jacobians.values().get(3);
+        double[] b = IntStream.range(0, jacobians.size()).mapToDouble(i -> 1.0 + i).toArray();
+        SparseLUDecomposition lu = new SparseLUDecomposition();
+        String id = "testUpdateComputesRgrowthOfGrownRefactorization";
+
+        // threshold below the rgrowth: the refactorization is kept, its solutions refined
+        double threshold = 1e-10; // default of powsybl-core
+        double rgrowth;
+        lu.init(id, ap, ai, ax0);
+        try {
+            rgrowth = lu.update(id, ap, ai, ax3, threshold);
+            assertTrue(rgrowth > 0, "rgrowth " + rgrowth + " was not computed (0 is returned for certified refactorizations only)");
+            assertTrue(rgrowth > threshold, "rgrowth " + rgrowth + " is not above the threshold " + threshold);
+            RefactorizationAccuracyTest.assertRefactorizationUsed(lu, id, ap, ai, ax3, b);
+            RefactorizationAccuracyTest.assertRefined(lu, id, ap, ai, ax3, b, 0, 1e-12);
+        } finally {
+            lu.release(id);
+        }
+
+        // threshold above the rgrowth just measured: the same refactorization is replaced by a full factorization
+        double higherThreshold = 10 * rgrowth;
+        lu.init(id, ap, ai, ax0);
+        try {
+            double rgrowthAbove = lu.update(id, ap, ai, ax3, higherThreshold);
+            assertEquals(rgrowth, rgrowthAbove, "same refactorization, same rgrowth");
+            assertTrue(rgrowthAbove < higherThreshold, "rgrowth " + rgrowthAbove + " is not below the threshold " + higherThreshold);
+            RefactorizationAccuracyTest.assertFullFactorization(lu, id, ap, ai, ax3, b);
         } finally {
             lu.release(id);
         }
